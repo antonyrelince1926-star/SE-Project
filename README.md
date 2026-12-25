@@ -102,14 +102,15 @@ The authentic streak dynamically cascades across all subsystems:
 
 ## 🔐 Authentication Setup
 
-Passwordless email authentication and email ownership verification are provided by Supabase Auth.
+Email/password authentication, email verification, persistent sessions, and password recovery are provided by the existing Supabase Auth project.
 
-1. Create a Supabase project and copy its Project URL and anon/public key.
+1. Use the existing Supabase project and its Project URL and anon/public key.
 2. Set `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` for the Vite build. Set the matching `SUPABASE_URL` and `SUPABASE_ANON_KEY` values in the server environment.
-3. Enable the Email provider in Supabase. Set the Site URL and add the application URL (including `http://localhost:3000` for local development) to the allowed redirect URLs.
-4. Register using an email address you can access and follow the verification link. Returning users request a sign-in link; the app only allows existing accounts to request one.
+3. Keep email confirmations enabled for the Email provider. Set the Site URL and add the application URL (including `http://localhost:3000` for local development) to the allowed redirect URLs.
+4. Registration requires a valid email and a password of at least 8 characters; the account cannot sign in until the verification link is followed. Subsequent sign-ins use the email and password without sending email.
+5. Users who originally registered with a magic link can use **Forgot password?** to set a password through a one-time reset email. The reset link opens a new-password form in the app.
 
-Supabase sends the verification and sign-in links; a valid link is required to establish a session. Supabase stores account identities and verification state; the app's existing habit and profile data storage remains in-memory.
+Supabase persists and refreshes authentication sessions. The app's existing habit and profile data storage remains in-memory.
 
 ---
 

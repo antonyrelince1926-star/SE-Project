@@ -1129,6 +1129,10 @@ const deprecatedAuthPaths = new Set([
   '/api/auth/forgot-password',
   '/api/auth/reset-password',
 ]);
+const publicApiRoutes = new Set([
+  'GET /api/health',
+  'GET /api/auth/me',
+]);
 
 function getAuthUser(req: express.Request): DBUser | null {
   return requestUsers.get(req) || null;
@@ -1375,11 +1379,17 @@ function seedNewUserInitialData(userId: string, name?: string, email?: string) {
 // --- REST API ROUTES ---
 
 app.use('/api', async (req, res, next) => {
+  const requestPath = req.originalUrl.split('?')[0];
   if (
     req.method === 'POST' &&
-    deprecatedAuthPaths.has(req.originalUrl.split('?')[0])
+    deprecatedAuthPaths.has(requestPath)
   ) {
     return res.status(410).json({ error: 'Use the configured Supabase authentication flow.' });
+  }
+
+  if (!req.headers.authorization?.startsWith('Bearer ')) {
+    if (publicApiRoutes.has(`${req.method} ${requestPath}`)) return next();
+    return res.status(401).json({ error: 'Authentication is required.' });
   }
 
   const authHeader = req.headers.authorization;
@@ -1387,7 +1397,7 @@ app.use('/api', async (req, res, next) => {
     authHeader && authHeader.startsWith('Bearer ')
       ? authHeader.substring(7).trim()
       : '';
-  if (!token) return next();
+  if (!token) return res.status(401).json({ error: 'Invalid authentication session.' });
   if (!supabaseAuthClient) {
     return res.status(503).json({ error: 'Supabase authentication is not configured on the server.' });
   }

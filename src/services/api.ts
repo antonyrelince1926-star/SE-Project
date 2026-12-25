@@ -16,6 +16,8 @@ const STORAGE_ENTRIES_KEY = 'dopamineflow_local_entries';
 const STORAGE_GOALS_KEY = 'dopamineflow_local_goals';
 const STORAGE_RECS_KEY = 'dopamineflow_local_recommendations';
 const STORAGE_AUDIT_KEY = 'dopamineflow_local_audit_logs';
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const MIN_PASSWORD_LENGTH = 8;
 
 // Safe JSON parser that NEVER throws "Unexpected token '<' / 'T'" when a host like Vercel returns HTML
 async function safeFetchJson<T = any>(
@@ -734,10 +736,16 @@ export const api = {
 
     const { data, error } = await supabaseClient.auth.getUser();
     if (error) {
+      const sessionUser = sessionData.session.user;
+      if (sessionUser.email && sessionUser.email_confirmed_at) {
+        const user = toAppUser(sessionUser);
+        localStore.setUser(user);
+        return { user };
+      }
       throw error;
     }
     if (!data.user || !data.user.email_confirmed_at) {
-      await supabaseClient.auth.signOut();
+      await supabaseClient.auth.signOut({ scope: 'local' });
       localStore.setUser(null);
       return { user: null };
     }
@@ -747,77 +755,111 @@ export const api = {
     return { user };
   },
 
-  async login(email: string): Promise<{ confirmationPending: true }> {
+  async login(email: string, password: string): Promise<{ user: User; token: string }> {
     const cleanEmail = (email || '').trim().toLowerCase();
-    if (!cleanEmail) {
-      throw new Error('Enter your email address.');
+    if (!EMAIL_REGEX.test(cleanEmail)) {
+      throw new Error('Please enter a valid email address.');
+    }
+    if (!password) {
+      throw new Error('Enter your password.');
     }
 
     const client = requireSupabaseClient();
-    const { error } = await client.auth.signInWithOtp({
+    const { data, error } = await client.auth.signInWithPassword({
       email: cleanEmail,
-      options: {
-        shouldCreateUser: false,
-        emailRedirectTo: window.location.origin,
-      },
+      password,
     });
     if (error) throw error;
-    return { confirmationPending: true };
+    if (!data.user?.email_confirmed_at || !data.session?.access_token) {
+      await client.auth.signOut({ scope: 'local' });
+      throw new Error('Verify your email address before signing in.');
+    }
+
+    const user = toAppUser(data.user);
+    localStore.setUser(user);
+    return { user, token: data.session.access_token };
   },
 
   async register(
     name: string,
-    email: string
-  ): Promise<{ confirmationPending: true }> {
+    email: string,
+    password: string
+  ): Promise<{ user: User | null; confirmationPending: boolean }> {
     const cleanEmail = (email || '').trim().toLowerCase();
-    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-    if (!emailRegex.test(cleanEmail)) {
+    if (!EMAIL_REGEX.test(cleanEmail)) {
       throw new Error('Please enter a valid email address.');
+    }
+    if (!name.trim()) {
+      throw new Error('Enter your name.');
+    }
+    if (password.length < MIN_PASSWORD_LENGTH) {
+      throw new Error(`Choose a password with at least ${MIN_PASSWORD_LENGTH} characters.`);
     }
 
     const client = requireSupabaseClient();
-    const { error } = await client.auth.signInWithOtp({
+    const { data, error } = await client.auth.signUp({
       email: cleanEmail,
       options: {
-        shouldCreateUser: true,
         data: { name: name.trim() },
         emailRedirectTo: window.location.origin,
       },
+      password,
     });
     if (error) throw error;
-    return { confirmationPending: true };
+
+    if (!data.user) {
+      throw new Error('Supabase did not return an account. Please try again.');
+    }
+    if (data.session && !data.user?.email_confirmed_at) {
+      await client.auth.signOut({ scope: 'local' });
+      throw new Error(
+        'Email confirmation is disabled in Supabase. Enable it before allowing registrations.'
+      );
+    }
+
+    if (data.session?.access_token && data.user) {
+      const user = toAppUser(data.user);
+      localStore.setUser(user);
+      return { user, confirmationPending: false };
+    }
+
+    return { user: null, confirmationPending: true };
+  },
+
+  async forgotPassword(email: string): Promise<void> {
+    const cleanEmail = (email || '').trim().toLowerCase();
+    if (!EMAIL_REGEX.test(cleanEmail)) {
+      throw new Error('Please enter a valid email address.');
+    }
+
+    const { error } = await requireSupabaseClient().auth.resetPasswordForEmail(
+      cleanEmail,
+      {
+        redirectTo: window.location.origin,
+      },
+    );
+    if (error) throw error;
+  },
+
+  async resetPassword(password: string): Promise<void> {
+    if (password.length < MIN_PASSWORD_LENGTH) {
+      throw new Error(`Choose a password with at least ${MIN_PASSWORD_LENGTH} characters.`);
+    }
+
+    const { error } = await requireSupabaseClient().auth.updateUser({ password });
+    if (error) throw error;
   },
 
   async logout(): Promise<{ success: boolean }> {
     try {
       if (supabaseClient) {
-        const { error } = await supabaseClient.auth.signOut();
+        const { error } = await supabaseClient.auth.signOut({ scope: 'local' });
         if (error) throw error;
       }
     } finally {
       localStore.setUser(null);
     }
     return { success: true };
-  },
-
-  async forgotPassword(email: string): Promise<{ message: string }> {
-    const res = await safeFetchJson<{ message: string }>('/api/auth/forgot-password', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email }),
-    });
-    if (res.ok && res.data) return res.data;
-    return { message: 'If an account exists with this email, recovery instructions have been sent.' };
-  },
-
-  async resetPassword(token: string, newPassword: string): Promise<{ message: string }> {
-    const res = await safeFetchJson<{ message: string }>('/api/auth/reset-password', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ token, newPassword }),
-    });
-    if (res.ok && res.data) return res.data;
-    return { message: 'Password updated successfully.' };
   },
 
   async updateProfile(data: Partial<User>): Promise<{ user: User }> {

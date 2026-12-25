@@ -1,6 +1,7 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
 import { User } from '../types';
 import { api } from '../services/api';
+import { supabaseClient } from '../lib/supabase';
 
 interface ToastMessage {
   id: string;
@@ -12,13 +13,16 @@ interface AuthContextType {
   user: User | null;
   isAuthenticated: boolean;
   isLoading: boolean;
+  isPasswordRecovery: boolean;
   theme: 'light' | 'dark';
   toasts: ToastMessage[];
   showToast: (message: string, type?: 'success' | 'error' | 'info') => void;
   removeToast: (id: string) => void;
   toggleTheme: () => void;
-  login: (email: string) => Promise<void>;
-  register: (name: string, email: string) => Promise<void>;
+  login: (email: string, password: string) => Promise<void>;
+  register: (name: string, email: string, password: string) => Promise<void>;
+  requestPasswordReset: (email: string) => Promise<void>;
+  completePasswordRecovery: (password: string) => Promise<void>;
   logout: () => Promise<void>;
   updateProfile: (data: Partial<User>) => Promise<void>;
   refreshUser: () => Promise<void>;
@@ -29,6 +33,7 @@ const AuthContext = createContext<AuthContextType | undefined>(undefined);
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<User | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [isPasswordRecovery, setIsPasswordRecovery] = useState(false);
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
     if (typeof window !== 'undefined') {
       const saved = localStorage.getItem('dopamineflow_theme');
@@ -73,6 +78,37 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   // Initial session check
   useEffect(() => {
+    let isMounted = true;
+
+    const subscription = supabaseClient?.auth.onAuthStateChange((event, session) => {
+      if (event === 'SIGNED_OUT') {
+        setUser(null);
+        setIsPasswordRecovery(false);
+        return;
+      }
+
+      if (event === 'PASSWORD_RECOVERY') {
+        setIsPasswordRecovery(true);
+      }
+
+      if (session && ['INITIAL_SESSION', 'SIGNED_IN', 'TOKEN_REFRESHED', 'USER_UPDATED', 'PASSWORD_RECOVERY'].includes(event)) {
+        window.setTimeout(() => {
+          api
+            .getCurrentUser()
+            .then(({ user: restoredUser }) => {
+              if (!isMounted) return;
+              setUser(restoredUser);
+              if (restoredUser?.settings?.theme) {
+                setTheme(restoredUser.settings.theme === 'light' ? 'light' : 'dark');
+              }
+            })
+            .catch((error) => {
+              console.warn('Could not refresh the authenticated user', error);
+            });
+        }, 0);
+      }
+    }).data.subscription;
+
     async function loadSession() {
       try {
         const res = await api.getCurrentUser();
@@ -86,21 +122,26 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         } else {
           setUser(null);
         }
-      } catch (e) {
-        console.warn('Initial authentication check failed');
-        setUser(null);
+      } catch (error) {
+        console.warn('Initial authentication check failed', error);
       } finally {
-        setIsLoading(false);
+        if (isMounted) setIsLoading(false);
       }
     }
     loadSession();
+
+    return () => {
+      isMounted = false;
+      subscription?.unsubscribe();
+    };
   }, []);
 
-  const login = async (email: string) => {
+  const login = async (email: string, password: string) => {
     setIsLoading(true);
     try {
-      await api.login(email);
-      showToast('Check your email for a sign-in link.', 'success');
+      const { user: signedInUser } = await api.login(email, password);
+      setUser(signedInUser);
+      showToast(`Welcome back, ${signedInUser.name}!`, 'success');
     } catch (err: any) {
       showToast(err.message || 'Login failed', 'error');
       throw err;
@@ -109,11 +150,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
-  const register = async (name: string, email: string) => {
+  const register = async (name: string, email: string, password: string) => {
     setIsLoading(true);
     try {
-      await api.register(name, email);
-      showToast('Check your email to verify your address and finish registration.', 'success');
+      const result = await api.register(name, email, password);
+      if (result.user) setUser(result.user);
+      if (result.confirmationPending) {
+        showToast('Check your email to verify your address and finish registration.', 'success');
+      } else {
+        showToast('Account created successfully! Welcome to DopamineFlow.', 'success');
+      }
     } catch (err: any) {
       showToast(err.message || 'Registration failed', 'error');
       throw err;
@@ -122,13 +168,37 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
+  const requestPasswordReset = async (email: string) => {
+    try {
+      await api.forgotPassword(email);
+      showToast(
+        'If an account exists with that email, password reset instructions will be sent.',
+        'success'
+      );
+    } catch (err: any) {
+      showToast(err.message || 'Could not send password reset instructions.', 'error');
+      throw err;
+    }
+  };
+
+  const completePasswordRecovery = async (password: string) => {
+    try {
+      await api.resetPassword(password);
+      setIsPasswordRecovery(false);
+      showToast('Password updated. You are signed in.', 'success');
+    } catch (err: any) {
+      showToast(err.message || 'Could not update your password.', 'error');
+      throw err;
+    }
+  };
+
   const logout = async () => {
     try {
       await api.logout();
       setUser(null);
       showToast('You have been signed out successfully.', 'info');
-    } catch (e) {
-      setUser(null);
+    } catch (error: any) {
+      showToast(error.message || 'Sign-out failed. Please try again.', 'error');
     }
   };
 
@@ -159,6 +229,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         user,
         isAuthenticated: !!user,
         isLoading,
+        isPasswordRecovery,
         theme,
         toasts,
         showToast,
@@ -166,6 +237,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         toggleTheme,
         login,
         register,
+        requestPasswordReset,
+        completePasswordRecovery,
         logout,
         updateProfile,
         refreshUser,

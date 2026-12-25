@@ -32,7 +32,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   setCurrentView,
   openDailyTracker,
 }) => {
-  const { user, theme, toggleTheme, logout } = useAuth();
+  const { user, theme, toggleTheme, logout, isPasswordRecovery } = useAuth();
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [showNotifications, setShowNotifications] = useState(false);
   const [showProfileMenu, setShowProfileMenu] = useState(false);
@@ -340,7 +340,7 @@ export const Navbar: React.FC<NavbarProps> = ({
 
       {/* Global Authentication Modal */}
       <AuthModal
-        isOpen={isAuthModalOpen}
+        isOpen={isAuthModalOpen || isPasswordRecovery}
         onClose={() => setIsAuthModalOpen(false)}
         initialTab={authModalTab}
       />
