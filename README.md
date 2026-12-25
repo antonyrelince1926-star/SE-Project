@@ -15,7 +15,7 @@ Unlike conventional productivity tools that rely on artificial metrics or arbitr
 ## 🧠 Core Architecture & True Streak System
 
 ### 1. Genuine Consecutive Streak Computation
-* **True Active Days**: When a new user registers an account, they start with a genuine **1-Day Active Streak** and an initial Day 1 baseline entry.
+* **True Active Days**: After a new user verifies their email and completes registration, they start with a genuine **1-Day Active Streak** and an initial Day 1 baseline entry.
 * **Algorithm**: The streak calculation algorithm (`calculateUserStreak` in `server.ts` and `calculateStreakFromEntries` in `src/services/api.ts`) sorts unique calendar dates in descending order and iteratively validates unbroken consecutive days from today/yesterday.
 * **Zero Artificial Padding**: There are no hardcoded arbitrary fallback streaks across the codebase. Every badge, metric card, and report reads directly from live telemetry.
 
@@ -100,25 +100,16 @@ The authentic streak dynamically cascades across all subsystems:
 
 ---
 
-## 🔑 Demo & Testing Accounts
+## 🔐 Authentication Setup
 
-The application includes pre-configured profiles for evaluation:
+Passwordless email authentication and email ownership verification are provided by Supabase Auth.
 
-1. **Alex Rivera (Longitudinal 30-Day Veteran User)**
-   - **Email**: `alex@cit.edu.in`
-   - **Password**: `password123`
-   - **Profile**: 30 verified consecutive days of habit telemetry, multi-week correlation trends, and unlocked advanced milestones.
-   - **Quick Access**: Available via the 1-click demo button in the sign-in modal.
+1. Create a Supabase project and copy its Project URL and anon/public key.
+2. Set `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` for the Vite build. Set the matching `SUPABASE_URL` and `SUPABASE_ANON_KEY` values in the server environment.
+3. Enable the Email provider in Supabase. Set the Site URL and add the application URL (including `http://localhost:3000` for local development) to the allowed redirect URLs.
+4. Register using an email address you can access and follow the verification link. Returning users request a sign-in link; the app only allows existing accounts to request one.
 
-2. **New User Registration (Day 1 True Streak Verification)**
-   - Click **"Register"** or **"Start Free Protocol"**.
-   - Create an account with any valid name, email, and password.
-   - The account will initialize with a genuine **1-Day Active Streak**, Day 1 baseline entry, unlocked **Genesis Ignition** achievement, and cleanly calibrated 1-day telemetry.
-
-3. **Admin User Profile**
-   - **Email**: `admin@cit.edu.in`
-   - **Password**: `admin123`
-   - **Access**: Full platform administrative controls, user role management, system metrics, and audit logs.
+Supabase sends the verification and sign-in links; a valid link is required to establish a session. Supabase stores account identities and verification state; the app's existing habit and profile data storage remains in-memory.
 
 ---
 

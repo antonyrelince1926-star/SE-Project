@@ -1,6 +1,6 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
 import { User } from '../types';
-import { api, authStorage } from '../services/api';
+import { api } from '../services/api';
 
 interface ToastMessage {
   id: string;
@@ -17,11 +17,9 @@ interface AuthContextType {
   showToast: (message: string, type?: 'success' | 'error' | 'info') => void;
   removeToast: (id: string) => void;
   toggleTheme: () => void;
-  login: (email: string, password?: string) => Promise<void>;
-  register: (name: string, email: string, password?: string) => Promise<void>;
-  loginWithGoogle: () => Promise<void>;
+  login: (email: string) => Promise<void>;
+  register: (name: string, email: string) => Promise<void>;
   logout: () => Promise<void>;
-  switchRole: (role: 'USER' | 'ADMIN', email?: string) => Promise<void>;
   updateProfile: (data: Partial<User>) => Promise<void>;
   refreshUser: () => Promise<void>;
 }
@@ -77,18 +75,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   useEffect(() => {
     async function loadSession() {
       try {
-        // If user explicitly signed out, do not force auto-login
-        if (authStorage.isExplicitlyLoggedOut()) {
-          setUser(null);
-          setIsLoading(false);
-          return;
-        }
-
-        // If no token exists on first load, initialize default new user active session (streak: 1)
-        if (!authStorage.getToken()) {
-          authStorage.setToken('tok_usr_new_default_session');
-        }
-
         const res = await api.getCurrentUser();
         if (res && res.user) {
           setUser(res.user);
@@ -101,7 +87,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           setUser(null);
         }
       } catch (e) {
-        console.warn('Initial session fetch failed or guest state');
+        console.warn('Initial authentication check failed');
         setUser(null);
       } finally {
         setIsLoading(false);
@@ -110,12 +96,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     loadSession();
   }, []);
 
-  const login = async (email: string, password?: string) => {
+  const login = async (email: string) => {
     setIsLoading(true);
     try {
-      const { user } = await api.login(email, password);
-      setUser(user);
-      showToast(`Welcome back, ${user.name}!`, 'success');
+      await api.login(email);
+      showToast('Check your email for a sign-in link.', 'success');
     } catch (err: any) {
       showToast(err.message || 'Login failed', 'error');
       throw err;
@@ -124,28 +109,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
-  const register = async (name: string, email: string, password?: string) => {
+  const register = async (name: string, email: string) => {
     setIsLoading(true);
     try {
-      const { user } = await api.register(name, email, password);
-      setUser(user);
-      showToast(`Account created successfully! Welcome to DopamineFlow.`, 'success');
+      await api.register(name, email);
+      showToast('Check your email to verify your address and finish registration.', 'success');
     } catch (err: any) {
       showToast(err.message || 'Registration failed', 'error');
       throw err;
-    } finally {
-      setIsLoading(false);
-    }
-  };
-
-  const loginWithGoogle = async () => {
-    setIsLoading(true);
-    try {
-      const { user } = await api.loginWithGoogle();
-      setUser(user);
-      showToast(`Signed in as ${user.name}`, 'success');
-    } catch (err: any) {
-      showToast('Authentication failed', 'error');
     } finally {
       setIsLoading(false);
     }
@@ -158,19 +129,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       showToast('You have been signed out successfully.', 'info');
     } catch (e) {
       setUser(null);
-    }
-  };
-
-  const switchRole = async (role: 'USER' | 'ADMIN', email?: string) => {
-    setIsLoading(true);
-    try {
-      const { user } = await api.switchAccount(role, email);
-      setUser(user);
-      showToast(`Active profile: ${user.name} (${user.role === 'ADMIN' ? 'Lead Administrator' : 'Member'})`, 'success');
-    } catch (e: any) {
-      showToast('Failed to switch profile', 'error');
-    } finally {
-      setIsLoading(false);
     }
   };
 
@@ -208,9 +166,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         toggleTheme,
         login,
         register,
-        loginWithGoogle,
         logout,
-        switchRole,
         updateProfile,
         refreshUser,
       }}
