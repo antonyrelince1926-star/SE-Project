@@ -16,7 +16,7 @@ Unlike conventional productivity tools that rely on artificial metrics or arbitr
 
 ### 1. Genuine Consecutive Streak Computation
 * **True Active Days**: After a new user verifies their email and completes registration, they start with a genuine **1-Day Active Streak** and an initial Day 1 baseline entry.
-* **Algorithm**: The streak calculation algorithm (`calculateUserStreak` in `server.ts` and `calculateStreakFromEntries` in `src/services/api.ts`) sorts unique calendar dates in descending order and iteratively validates unbroken consecutive days from today/yesterday.
+* **Algorithm**: A shared date-based calculation counts consecutive check-ins when the latest entry is today or yesterday, and resets to zero after a missed calendar day. The authenticated profile reloads its current streak from saved check-ins on login and session restoration.
 * **Zero Artificial Padding**: There are no hardcoded arbitrary fallback streaks across the codebase. Every badge, metric card, and report reads directly from live telemetry.
 
 ### 2. Full Ecosystem Integration
@@ -86,7 +86,7 @@ The authentic streak dynamically cascades across all subsystems:
    ```bash
    npm run dev
    ```
-   The full-stack application will be available at `http://localhost:3000`.
+   The full-stack application will be available at `http://localhost:3000` by default. Set the `PORT` environment variable to use a different port if 3000 is unavailable; add that local URL to Supabase's allowed redirect URLs.
 
 4. **Build for production**:
    ```bash

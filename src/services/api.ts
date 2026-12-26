@@ -9,6 +9,7 @@ import {
   SystemMetrics,
 } from '../types';
 import { calculateHabitScores } from '../lib/dopamine-calculator';
+import { calculateStreakFromDates } from '../lib/streak';
 import { requireSupabaseClient, supabaseClient } from '../lib/supabase';
 
 const STORAGE_USER_KEY = 'dopamineflow_local_user';
@@ -280,23 +281,23 @@ function generateInitialDay1Entry(userId: string): DailyEntry[] {
 }
 
 function calculateStreakFromEntries(entries: DailyEntry[]): number {
-  if (entries.length === 0) return 0;
-  const uniqueDates = Array.from(new Set(entries.map((e) => e.date.split('T')[0]))).sort().reverse();
-  if (uniqueDates.length === 0) return 0;
-  let streak = 1;
-  let prevDate = new Date(uniqueDates[0] + 'T00:00:00Z');
-  for (let i = 1; i < uniqueDates.length; i++) {
-    const currDate = new Date(uniqueDates[i] + 'T00:00:00Z');
-    const diffTime = prevDate.getTime() - currDate.getTime();
-    const diffDays = Math.round(diffTime / (1000 * 60 * 60 * 24));
-    if (diffDays === 1) {
-      streak++;
-      prevDate = currDate;
-    } else {
-      break;
-    }
+  return calculateStreakFromDates(entries.map((entry) => entry.date));
+}
+
+async function hydrateUserStreak(user: User): Promise<User> {
+  const response = await safeFetchJson<{ user?: User }>('/api/auth/me');
+  if (
+    response.ok &&
+    response.data?.user?.id === user.id &&
+    Number.isFinite(response.data.user.streak)
+  ) {
+    return { ...user, streak: response.data.user.streak };
   }
-  return streak;
+
+  return {
+    ...user,
+    streak: calculateStreakFromEntries(localStore.getEntries(user.id)),
+  };
 }
 
 // In-Browser Local Storage Engine for 100% Guaranteed Reliability on Static Hosts
@@ -750,7 +751,7 @@ export const api = {
       return { user: null };
     }
 
-    const user = toAppUser(data.user);
+    const user = await hydrateUserStreak(toAppUser(data.user));
     localStore.setUser(user);
     return { user };
   },
@@ -775,7 +776,7 @@ export const api = {
       throw new Error('Verify your email address before signing in.');
     }
 
-    const user = toAppUser(data.user);
+    const user = await hydrateUserStreak(toAppUser(data.user));
     localStore.setUser(user);
     return { user, token: data.session.access_token };
   },

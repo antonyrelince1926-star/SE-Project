@@ -4,11 +4,12 @@ import { createServer as createViteServer } from 'vite';
 import dotenv from 'dotenv';
 import { GoogleGenAI } from '@google/genai';
 import { createClient } from '@supabase/supabase-js';
+import { calculateStreakFromDates } from './src/lib/streak';
 
 dotenv.config();
 
 const app = express();
-const PORT = 3000;
+const PORT = Number(process.env.PORT) || 3000;
 
 app.use(express.json());
 
@@ -1141,30 +1142,8 @@ function getAuthUser(req: express.Request): DBUser | null {
 // Calculate user streak dynamically based on unbroken consecutive active daily habit entries
 function calculateUserStreak(userId: string): number {
   const userEntries = dailyEntries
-    .filter((e) => e.userId === userId)
-    .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
-
-  if (userEntries.length === 0) return 0;
-
-  const uniqueDates = Array.from(new Set(userEntries.map((e) => e.date.split('T')[0]))).sort().reverse();
-  if (uniqueDates.length === 0) return 0;
-
-  let streak = 1;
-  let prevDate = new Date(uniqueDates[0] + 'T00:00:00Z');
-
-  for (let i = 1; i < uniqueDates.length; i++) {
-    const currDate = new Date(uniqueDates[i] + 'T00:00:00Z');
-    const diffTime = prevDate.getTime() - currDate.getTime();
-    const diffDays = Math.round(diffTime / (1000 * 60 * 60 * 24));
-    if (diffDays === 1) {
-      streak++;
-      prevDate = currDate;
-    } else {
-      break;
-    }
-  }
-
-  return streak;
+    .filter((entry) => entry.userId === userId);
+  return calculateStreakFromDates(userEntries.map((entry) => entry.date));
 }
 
 // Initial onboarding & habit seeding for new user accounts: starts with genuine 1-day active streak
