@@ -15,8 +15,8 @@ Unlike conventional productivity tools that rely on artificial metrics or arbitr
 ## 🧠 Core Architecture & True Streak System
 
 ### 1. Genuine Consecutive Streak Computation
-* **True Active Days**: When a new user registers an account, they start with a genuine **1-Day Active Streak** and an initial Day 1 baseline entry.
-* **Algorithm**: The streak calculation algorithm (`calculateUserStreak` in `server.ts` and `calculateStreakFromEntries` in `src/services/api.ts`) sorts unique calendar dates in descending order and iteratively validates unbroken consecutive days from today/yesterday.
+* **True Active Days**: After a new user verifies their email and completes registration, they start with a genuine **1-Day Active Streak** and an initial Day 1 baseline entry.
+* **Algorithm**: A shared date-based calculation counts consecutive check-ins when the latest entry is today or yesterday, and resets to zero after a missed calendar day. The authenticated profile reloads its current streak from saved check-ins on login and session restoration.
 * **Zero Artificial Padding**: There are no hardcoded arbitrary fallback streaks across the codebase. Every badge, metric card, and report reads directly from live telemetry.
 
 ### 2. Full Ecosystem Integration
@@ -86,7 +86,7 @@ The authentic streak dynamically cascades across all subsystems:
    ```bash
    npm run dev
    ```
-   The full-stack application will be available at `http://localhost:3000`.
+   The full-stack application will be available at `http://localhost:3000` by default. Set the `PORT` environment variable to use a different port if 3000 is unavailable; add that local URL to Supabase's allowed redirect URLs.
 
 4. **Build for production**:
    ```bash
@@ -100,25 +100,17 @@ The authentic streak dynamically cascades across all subsystems:
 
 ---
 
-## 🔑 Demo & Testing Accounts
+## 🔐 Authentication Setup
 
-The application includes pre-configured profiles for evaluation:
+Email/password authentication, email verification, persistent sessions, and password recovery are provided by the existing Supabase Auth project.
 
-1. **Alex Rivera (Longitudinal 30-Day Veteran User)**
-   - **Email**: `alex@cit.edu.in`
-   - **Password**: `password123`
-   - **Profile**: 30 verified consecutive days of habit telemetry, multi-week correlation trends, and unlocked advanced milestones.
-   - **Quick Access**: Available via the 1-click demo button in the sign-in modal.
+1. Use the existing Supabase project and its Project URL and anon/public key.
+2. Set `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` for the Vite build. Set the matching `SUPABASE_URL` and `SUPABASE_ANON_KEY` values in the server environment.
+3. Keep email confirmations enabled for the Email provider. Set the Site URL and add the application URL (including `http://localhost:3000` for local development) to the allowed redirect URLs.
+4. Registration requires a valid email and a password of at least 8 characters; the account cannot sign in until the verification link is followed. Subsequent sign-ins use the email and password without sending email.
+5. Users who originally registered with a magic link can use **Forgot password?** to set a password through a one-time reset email. The reset link opens a new-password form in the app.
 
-2. **New User Registration (Day 1 True Streak Verification)**
-   - Click **"Register"** or **"Start Free Protocol"**.
-   - Create an account with any valid name, email, and password.
-   - The account will initialize with a genuine **1-Day Active Streak**, Day 1 baseline entry, unlocked **Genesis Ignition** achievement, and cleanly calibrated 1-day telemetry.
-
-3. **Admin User Profile**
-   - **Email**: `admin@cit.edu.in`
-   - **Password**: `admin123`
-   - **Access**: Full platform administrative controls, user role management, system metrics, and audit logs.
+Supabase persists and refreshes authentication sessions. The app's existing habit and profile data storage remains in-memory.
 
 ---
 

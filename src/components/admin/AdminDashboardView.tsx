@@ -16,7 +16,6 @@ import {
   PlusCircle,
   BookOpen,
   Sparkles,
-  ArrowRightLeft,
   RefreshCw,
   Trash2,
   Send,
@@ -25,7 +24,7 @@ import {
 } from 'lucide-react';
 
 export const AdminDashboardView: React.FC = () => {
-  const { user: currentUser, showToast, switchRole } = useAuth();
+  const { user: currentUser, showToast } = useAuth();
   const [adminData, setAdminData] = useState<any | null>(null);
   const [users, setUsers] = useState<any[]>([]);
   const [auditLogs, setAuditLogs] = useState<any[]>([]);
@@ -343,18 +342,10 @@ export const AdminDashboardView: React.FC = () => {
             <p className="text-[11px] text-slate-500 dark:text-slate-400">
               {isAdmin
                 ? 'Full administrative governance enabled. You can promote/suspend users, broadcast alerts, and publish clinical protocols.'
-                : 'You are currently previewing as a Member account. You can switch to the Lead Administrator account below.'}
+                : 'Sign in with an administrator account to access governance controls.'}
             </p>
           </div>
         </div>
-
-        <button
-          onClick={() => switchRole(isAdmin ? 'USER' : 'ADMIN', isAdmin ? 'alex@cit.edu.in' : 'admin@dopamineflow.io')}
-          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 shadow-xs transition-all shrink-0"
-        >
-          <ArrowRightLeft className="w-3.5 h-3.5" />
-          <span>{isAdmin ? 'Switch to Member (Alex Rivera)' : 'Switch to Administrator (Dr. Vance)'}</span>
-        </button>
       </div>
 
       {/* COMPREHENSIVE OVERVIEW: WHAT CAN THE ADMIN LOGIN DO? */}

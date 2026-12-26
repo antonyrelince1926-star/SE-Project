@@ -1,9 +1,7 @@
 import React, { useState } from 'react';
-import { useAuth } from '../../context/AuthContext';
 import {
   Brain,
   Flame,
-  ArrowRight,
   UserPlus,
   LogIn,
   Sparkles,
@@ -14,25 +12,12 @@ import {
 import { AuthModal } from './AuthModal';
 
 export const SignedOutView: React.FC = () => {
-  const { login } = useAuth();
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
   const [authTab, setAuthTab] = useState<'signin' | 'register'>('signin');
-  const [isSigningIn, setIsSigningIn] = useState(false);
 
   const openAuth = (tab: 'signin' | 'register') => {
     setAuthTab(tab);
     setIsAuthModalOpen(true);
-  };
-
-  const handleQuickDemoSignIn = async () => {
-    try {
-      setIsSigningIn(true);
-      await login('alex@cit.edu.in', 'password123');
-    } catch (e) {
-      // Fallback
-    } finally {
-      setIsSigningIn(false);
-    }
   };
 
   return (
@@ -49,36 +34,7 @@ export const SignedOutView: React.FC = () => {
           Your personal neuroscience-backed habit intelligence platform. Track your daily digital stimulus, maintain active streaks, and receive personalized dopamine baseline protocols.
         </p>
 
-        {/* Quick Launch Demo Card */}
-        <div className="mt-8 max-w-md mx-auto p-4 rounded-2xl bg-white/10 backdrop-blur-md border border-white/15 flex items-center justify-between text-left">
-          <div className="flex items-center gap-3">
-            <img
-              src="https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150"
-              alt="Alex Rivera"
-              className="w-12 h-12 rounded-xl object-cover ring-2 ring-indigo-400/50"
-            />
-            <div>
-              <div className="flex items-center gap-2">
-                <span className="font-bold text-sm text-white">Alex Rivera</span>
-                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-400/20 text-amber-300 border border-amber-400/30 flex items-center gap-1">
-                  <Flame className="w-3 h-3 fill-amber-400 text-amber-400" />
-                  30d Streak
-                </span>
-              </div>
-              <p className="text-xs text-indigo-200/70">Personal Active Workspace</p>
-            </div>
-          </div>
-          <button
-            onClick={handleQuickDemoSignIn}
-            disabled={isSigningIn}
-            className="px-4 py-2 rounded-xl font-bold text-xs bg-indigo-600 hover:bg-indigo-500 text-white shadow-md shadow-indigo-600/30 flex items-center gap-1.5 transition-all active:scale-95 cursor-pointer disabled:opacity-60"
-          >
-            <span>{isSigningIn ? 'Entering...' : 'Enter App'}</span>
-            <ArrowRight className="w-3.5 h-3.5" />
-          </button>
-        </div>
-
-        <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
+        <div className="mt-8 flex flex-wrap items-center justify-center gap-3">
           <button
             onClick={() => openAuth('signin')}
             className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl font-semibold text-xs text-slate-200 bg-white/10 hover:bg-white/15 border border-white/10 transition-all active:scale-95 cursor-pointer"

@@ -3,11 +3,13 @@ import path from 'path';
 import { createServer as createViteServer } from 'vite';
 import dotenv from 'dotenv';
 import { GoogleGenAI } from '@google/genai';
+import { createClient } from '@supabase/supabase-js';
+import { calculateStreakFromDates } from './src/lib/streak';
 
 dotenv.config();
 
 const app = express();
-const PORT = 3000;
+const PORT = Number(process.env.PORT) || 3000;
 
 app.use(express.json());
 
@@ -1104,56 +1106,44 @@ let notifications = [
   },
 ];
 
-// Multi-User Session Store: Token -> UserId
+const supabaseUrl = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL;
+const supabaseAnonKey =
+  process.env.SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_ANON_KEY;
+const supabaseAuthClient =
+  supabaseUrl && supabaseAnonKey
+    ? createClient(supabaseUrl, supabaseAnonKey, {
+        auth: {
+          autoRefreshToken: false,
+          persistSession: false,
+          detectSessionInUrl: false,
+        },
+      })
+    : null;
+const requestUsers = new WeakMap<express.Request, DBUser>();
 const activeSessions = new Map<string, string>();
-const DEFAULT_ALEX_TOKEN = 'tok_usr_alex_default_session';
-activeSessions.set(DEFAULT_ALEX_TOKEN, 'usr_alex');
+const deprecatedAuthPaths = new Set([
+  '/api/auth/login',
+  '/api/auth/register',
+  '/api/auth/switch-account',
+  '/api/auth/logout',
+  '/api/auth/google',
+  '/api/auth/forgot-password',
+  '/api/auth/reset-password',
+]);
+const publicApiRoutes = new Set([
+  'GET /api/health',
+  'GET /api/auth/me',
+]);
 
-// Helper to authenticate request via Bearer token or x-auth-token header
 function getAuthUser(req: express.Request): DBUser | null {
-  const authHeader = req.headers.authorization;
-  let token = '';
-  if (authHeader && authHeader.startsWith('Bearer ')) {
-    token = authHeader.substring(7).trim();
-  } else if (req.headers['x-auth-token']) {
-    token = String(req.headers['x-auth-token']).trim();
-  }
-
-  if (token && activeSessions.has(token)) {
-    const userId = activeSessions.get(token);
-    const user = users.find((u) => u.id === userId);
-    if (user && user.isActive) return user;
-  }
-  return null;
+  return requestUsers.get(req) || null;
 }
 
 // Calculate user streak dynamically based on unbroken consecutive active daily habit entries
 function calculateUserStreak(userId: string): number {
   const userEntries = dailyEntries
-    .filter((e) => e.userId === userId)
-    .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
-
-  if (userEntries.length === 0) return 0;
-
-  const uniqueDates = Array.from(new Set(userEntries.map((e) => e.date.split('T')[0]))).sort().reverse();
-  if (uniqueDates.length === 0) return 0;
-
-  let streak = 1;
-  let prevDate = new Date(uniqueDates[0] + 'T00:00:00Z');
-
-  for (let i = 1; i < uniqueDates.length; i++) {
-    const currDate = new Date(uniqueDates[i] + 'T00:00:00Z');
-    const diffTime = prevDate.getTime() - currDate.getTime();
-    const diffDays = Math.round(diffTime / (1000 * 60 * 60 * 24));
-    if (diffDays === 1) {
-      streak++;
-      prevDate = currDate;
-    } else {
-      break;
-    }
-  }
-
-  return streak;
+    .filter((entry) => entry.userId === userId);
+  return calculateStreakFromDates(userEntries.map((entry) => entry.date));
 }
 
 // Initial onboarding & habit seeding for new user accounts: starts with genuine 1-day active streak
@@ -1366,6 +1356,81 @@ function seedNewUserInitialData(userId: string, name?: string, email?: string) {
 }
 
 // --- REST API ROUTES ---
+
+app.use('/api', async (req, res, next) => {
+  const requestPath = req.originalUrl.split('?')[0];
+  if (
+    req.method === 'POST' &&
+    deprecatedAuthPaths.has(requestPath)
+  ) {
+    return res.status(410).json({ error: 'Use the configured Supabase authentication flow.' });
+  }
+
+  if (!req.headers.authorization?.startsWith('Bearer ')) {
+    if (publicApiRoutes.has(`${req.method} ${requestPath}`)) return next();
+    return res.status(401).json({ error: 'Authentication is required.' });
+  }
+
+  const authHeader = req.headers.authorization;
+  const token =
+    authHeader && authHeader.startsWith('Bearer ')
+      ? authHeader.substring(7).trim()
+      : '';
+  if (!token) return res.status(401).json({ error: 'Invalid authentication session.' });
+  if (!supabaseAuthClient) {
+    return res.status(503).json({ error: 'Supabase authentication is not configured on the server.' });
+  }
+
+  try {
+    const { data, error } = await supabaseAuthClient.auth.getUser(token);
+    const identity = data.user;
+    if (error || !identity) {
+      return res.status(401).json({ error: 'Invalid authentication session.' });
+    }
+    if (!identity.email_confirmed_at || !identity.email) {
+      return res.status(403).json({ error: 'Verify your email address before continuing.' });
+    }
+
+    let user = users.find((candidate) => candidate.id === identity.id);
+    if (!user) {
+      const metadataName = identity.user_metadata?.name;
+      user = {
+        id: identity.id,
+        name:
+          typeof metadataName === 'string' && metadataName.trim()
+            ? metadataName.trim()
+            : identity.email.split('@')[0],
+        email: identity.email.toLowerCase(),
+        role: 'USER',
+        avatar: 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=150&auto=format&fit=crop&q=80',
+        streak: 1,
+        isVerified: true,
+        isActive: true,
+        createdAt: identity.created_at || new Date().toISOString(),
+        lastLoginAt: new Date().toISOString(),
+        settings: {
+          theme: 'system',
+          notificationsEnabled: true,
+          emailDigest: 'weekly',
+          soundEnabled: true,
+          dailyGoalReminderTime: '20:30',
+        },
+      };
+      users.push(user);
+      seedNewUserInitialData(user.id, user.name, user.email);
+    } else {
+      user.lastLoginAt = new Date().toISOString();
+    }
+    if (!user.isActive) {
+      return res.status(403).json({ error: 'This user account has been deactivated.' });
+    }
+
+    requestUsers.set(req, user);
+    next();
+  } catch (error) {
+    next(error);
+  }
+});
 
 // Health Check
 app.get('/api/health', (req, res) => {

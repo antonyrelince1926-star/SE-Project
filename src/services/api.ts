@@ -9,39 +9,16 @@ import {
   SystemMetrics,
 } from '../types';
 import { calculateHabitScores } from '../lib/dopamine-calculator';
+import { calculateStreakFromDates } from '../lib/streak';
+import { requireSupabaseClient, supabaseClient } from '../lib/supabase';
 
-const TOKEN_KEY = 'dopamineflow_auth_token';
-const LOGGED_OUT_KEY = 'dopamineflow_explicit_logout';
 const STORAGE_USER_KEY = 'dopamineflow_local_user';
 const STORAGE_ENTRIES_KEY = 'dopamineflow_local_entries';
 const STORAGE_GOALS_KEY = 'dopamineflow_local_goals';
 const STORAGE_RECS_KEY = 'dopamineflow_local_recommendations';
 const STORAGE_AUDIT_KEY = 'dopamineflow_local_audit_logs';
-
-export const authStorage = {
-  getToken(): string | null {
-    if (typeof window === 'undefined') return null;
-    return localStorage.getItem(TOKEN_KEY);
-  },
-  setToken(token: string): void {
-    if (typeof window === 'undefined') return;
-    localStorage.setItem(TOKEN_KEY, token);
-    localStorage.removeItem(LOGGED_OUT_KEY);
-  },
-  clearToken(): void {
-    if (typeof window === 'undefined') return;
-    localStorage.removeItem(TOKEN_KEY);
-    localStorage.setItem(LOGGED_OUT_KEY, 'true');
-  },
-  isExplicitlyLoggedOut(): boolean {
-    if (typeof window === 'undefined') return false;
-    return localStorage.getItem(LOGGED_OUT_KEY) === 'true';
-  },
-  clearExplicitLogout(): void {
-    if (typeof window === 'undefined') return;
-    localStorage.removeItem(LOGGED_OUT_KEY);
-  },
-};
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const MIN_PASSWORD_LENGTH = 8;
 
 // Safe JSON parser that NEVER throws "Unexpected token '<' / 'T'" when a host like Vercel returns HTML
 async function safeFetchJson<T = any>(
@@ -49,10 +26,13 @@ async function safeFetchJson<T = any>(
   options: RequestInit = {}
 ): Promise<{ ok: boolean; status: number; data?: T; error?: string; isHtml?: boolean }> {
   try {
-    const token = authStorage.getToken();
     const headers = new Headers(options.headers || {});
-    if (token && !headers.has('Authorization')) {
-      headers.set('Authorization', `Bearer ${token}`);
+    const sessionResult = supabaseClient
+      ? await supabaseClient.auth.getSession()
+      : null;
+    const sessionToken = sessionResult?.data.session?.access_token;
+    if (sessionToken && !headers.has('Authorization')) {
+      headers.set('Authorization', `Bearer ${sessionToken}`);
     }
 
     const res = await fetch(url, { ...options, headers });
@@ -301,23 +281,23 @@ function generateInitialDay1Entry(userId: string): DailyEntry[] {
 }
 
 function calculateStreakFromEntries(entries: DailyEntry[]): number {
-  if (entries.length === 0) return 0;
-  const uniqueDates = Array.from(new Set(entries.map((e) => e.date.split('T')[0]))).sort().reverse();
-  if (uniqueDates.length === 0) return 0;
-  let streak = 1;
-  let prevDate = new Date(uniqueDates[0] + 'T00:00:00Z');
-  for (let i = 1; i < uniqueDates.length; i++) {
-    const currDate = new Date(uniqueDates[i] + 'T00:00:00Z');
-    const diffTime = prevDate.getTime() - currDate.getTime();
-    const diffDays = Math.round(diffTime / (1000 * 60 * 60 * 24));
-    if (diffDays === 1) {
-      streak++;
-      prevDate = currDate;
-    } else {
-      break;
-    }
+  return calculateStreakFromDates(entries.map((entry) => entry.date));
+}
+
+async function hydrateUserStreak(user: User): Promise<User> {
+  const response = await safeFetchJson<{ user?: User }>('/api/auth/me');
+  if (
+    response.ok &&
+    response.data?.user?.id === user.id &&
+    Number.isFinite(response.data.user.streak)
+  ) {
+    return { ...user, streak: response.data.user.streak };
   }
-  return streak;
+
+  return {
+    ...user,
+    streak: calculateStreakFromEntries(localStore.getEntries(user.id)),
+  };
 }
 
 // In-Browser Local Storage Engine for 100% Guaranteed Reliability on Static Hosts
@@ -699,205 +679,188 @@ const localStore = {
   },
 };
 
+function toAppUser(authUser: {
+  id: string;
+  email?: string;
+  email_confirmed_at?: string;
+  created_at?: string;
+  user_metadata?: Record<string, unknown>;
+}): User {
+  const cachedUser = localStore.getUser();
+  const name =
+    typeof authUser.user_metadata?.name === 'string'
+      ? authUser.user_metadata.name
+      : authUser.email?.split('@')[0] || 'User';
+
+  return {
+    id: authUser.id,
+    name,
+    email: authUser.email || '',
+    role: 'USER',
+    avatar:
+      cachedUser?.id === authUser.id
+        ? cachedUser.avatar
+        : 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=150&auto=format&fit=crop&q=80',
+    streak: cachedUser?.id === authUser.id ? cachedUser.streak : 0,
+    isVerified: !!authUser.email_confirmed_at,
+    isActive: true,
+    createdAt: authUser.created_at || new Date().toISOString(),
+    lastLoginAt: new Date().toISOString(),
+    settings:
+      cachedUser?.id === authUser.id
+        ? cachedUser.settings
+        : {
+            theme: 'system',
+            notificationsEnabled: true,
+            emailDigest: 'weekly',
+            soundEnabled: true,
+            dailyGoalReminderTime: '20:30',
+          },
+  };
+}
+
 export const api = {
   // Auth
   async getCurrentUser(): Promise<{ user: User | null }> {
-    if (authStorage.isExplicitlyLoggedOut()) {
+    if (!supabaseClient) {
+      localStore.setUser(null);
       return { user: null };
     }
 
-    const res = await safeFetchJson<{ user: User | null }>('/api/auth/me');
-    if (res.ok && res.data) {
-      if (res.data.user) {
-        localStore.setUser(res.data.user);
+    const { data: sessionData, error: sessionError } =
+      await supabaseClient.auth.getSession();
+    if (sessionError) throw sessionError;
+    if (!sessionData.session) {
+      localStore.setUser(null);
+      return { user: null };
+    }
+
+    const { data, error } = await supabaseClient.auth.getUser();
+    if (error) {
+      const sessionUser = sessionData.session.user;
+      if (sessionUser.email && sessionUser.email_confirmed_at) {
+        const user = toAppUser(sessionUser);
+        localStore.setUser(user);
+        return { user };
       }
-      return res.data;
+      throw error;
+    }
+    if (!data.user || !data.user.email_confirmed_at) {
+      await supabaseClient.auth.signOut({ scope: 'local' });
+      localStore.setUser(null);
+      return { user: null };
     }
 
-    // Client-side fallback if server returned 404/HTML (e.g. Vercel static)
-    const token = authStorage.getToken();
-    if (token) {
-      const cached = localStore.getUser();
-      if (cached) return { user: cached };
-      // Default to Alex if token exists but no user cached
-      const defaultUser = DEFAULT_USERS[0];
-      localStore.setUser(defaultUser);
-      return { user: defaultUser };
-    }
-    return { user: null };
+    const user = await hydrateUserStreak(toAppUser(data.user));
+    localStore.setUser(user);
+    return { user };
   },
 
-  async login(email: string, password?: string): Promise<{ user: User; token: string }> {
-    authStorage.clearExplicitLogout();
+  async login(email: string, password: string): Promise<{ user: User; token: string }> {
     const cleanEmail = (email || '').trim().toLowerCase();
+    if (!EMAIL_REGEX.test(cleanEmail)) {
+      throw new Error('Please enter a valid email address.');
+    }
+    if (!password) {
+      throw new Error('Enter your password.');
+    }
 
-    const res = await safeFetchJson<{ user: User; token: string }>('/api/auth/login', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email: cleanEmail, password }),
+    const client = requireSupabaseClient();
+    const { data, error } = await client.auth.signInWithPassword({
+      email: cleanEmail,
+      password,
     });
-
-    if (res.ok && res.data?.token) {
-      authStorage.setToken(res.data.token);
-      localStore.setUser(res.data.user);
-      return res.data;
+    if (error) throw error;
+    if (!data.user?.email_confirmed_at || !data.session?.access_token) {
+      await client.auth.signOut({ scope: 'local' });
+      throw new Error('Verify your email address before signing in.');
     }
 
-    // Resilient Fallback: If running on Vercel without active serverless backend, authenticate locally
-    let matchedUser = DEFAULT_USERS.find(
-      (u) =>
-        u.email.toLowerCase() === cleanEmail ||
-        (cleanEmail.includes('alex') && u.id === 'usr_alex') ||
-        (cleanEmail.includes('admin') && u.id === 'usr_admin') ||
-        (cleanEmail.includes('sophia') && u.id === 'usr_sophia')
-    );
-
-    if (!matchedUser) {
-      // Dynamic user creation for custom logins
-      const isLead = cleanEmail.includes('admin');
-      matchedUser = {
-        id: `usr_${Date.now()}`,
-        name: (email || '').split('@')[0],
-        email: cleanEmail,
-        role: isLead ? 'ADMIN' : 'USER',
-        avatar:
-          'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=150&auto=format&fit=crop&q=80',
-        streak: 1,
-        isVerified: true,
-        isActive: true,
-        createdAt: new Date().toISOString(),
-        lastLoginAt: new Date().toISOString(),
-        settings: {
-          theme: 'system',
-          notificationsEnabled: true,
-          emailDigest: 'weekly',
-          soundEnabled: true,
-          dailyGoalReminderTime: '20:00',
-        },
-      };
-    }
-
-    const localToken = `tok_${matchedUser.id}_${Date.now()}`;
-    authStorage.setToken(localToken);
-    localStore.setUser(matchedUser);
-    localStore.addAuditLog(
-      'USER_LOGIN',
-      `User ${matchedUser.email} authenticated successfully (Client Resilient Mode)`,
-      matchedUser.name,
-      matchedUser.email
-    );
-
-    return { user: matchedUser, token: localToken };
+    const user = await hydrateUserStreak(toAppUser(data.user));
+    localStore.setUser(user);
+    return { user, token: data.session.access_token };
   },
 
-  async switchAccount(
-    role?: 'USER' | 'ADMIN',
-    email?: string
-  ): Promise<{ user: User; token: string }> {
-    authStorage.clearExplicitLogout();
-    const res = await safeFetchJson<{ user: User; token: string }>('/api/auth/switch-account', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ role, email }),
-    });
-
-    if (res.ok && res.data?.token) {
-      authStorage.setToken(res.data.token);
-      localStore.setUser(res.data.user);
-      return res.data;
-    }
-
-    // Local Fallback
-    const targetUser =
-      DEFAULT_USERS.find((u) => u.email.toLowerCase() === email?.toLowerCase()) ||
-      (role === 'ADMIN' ? DEFAULT_USERS[1] : DEFAULT_USERS[0]);
-
-    const localToken = `tok_${targetUser.id}_${Date.now()}`;
-    authStorage.setToken(localToken);
-    localStore.setUser(targetUser);
-    return { user: targetUser, token: localToken };
-  },
-
-  async register(name: string, email: string, password?: string): Promise<{ user: User; token: string }> {
-    authStorage.clearExplicitLogout();
+  async register(
+    name: string,
+    email: string,
+    password: string
+  ): Promise<{ user: User | null; confirmationPending: boolean }> {
     const cleanEmail = (email || '').trim().toLowerCase();
-    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-    if (!emailRegex.test(cleanEmail)) {
+    if (!EMAIL_REGEX.test(cleanEmail)) {
+      throw new Error('Please enter a valid email address.');
+    }
+    if (!name.trim()) {
+      throw new Error('Enter your name.');
+    }
+    if (password.length < MIN_PASSWORD_LENGTH) {
+      throw new Error(`Choose a password with at least ${MIN_PASSWORD_LENGTH} characters.`);
+    }
+
+    const client = requireSupabaseClient();
+    const { data, error } = await client.auth.signUp({
+      email: cleanEmail,
+      options: {
+        data: { name: name.trim() },
+        emailRedirectTo: window.location.origin,
+      },
+      password,
+    });
+    if (error) throw error;
+
+    if (!data.user) {
+      throw new Error('Supabase did not return an account. Please try again.');
+    }
+    if (data.session && !data.user?.email_confirmed_at) {
+      await client.auth.signOut({ scope: 'local' });
+      throw new Error(
+        'Email confirmation is disabled in Supabase. Enable it before allowing registrations.'
+      );
+    }
+
+    if (data.session?.access_token && data.user) {
+      const user = toAppUser(data.user);
+      localStore.setUser(user);
+      return { user, confirmationPending: false };
+    }
+
+    return { user: null, confirmationPending: true };
+  },
+
+  async forgotPassword(email: string): Promise<void> {
+    const cleanEmail = (email || '').trim().toLowerCase();
+    if (!EMAIL_REGEX.test(cleanEmail)) {
       throw new Error('Please enter a valid email address.');
     }
 
-    const res = await safeFetchJson<{ user: User; token: string }>('/api/auth/register', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name, email: cleanEmail, password }),
-    });
-
-    if (res.ok && res.data?.token) {
-      authStorage.setToken(res.data.token);
-      localStore.setUser(res.data.user);
-      return res.data;
-    }
-
-    // Local Fallback
-    const newUser: User = {
-      id: `usr_${Date.now()}`,
-      name: name || cleanEmail.split('@')[0],
-      email: cleanEmail,
-      role: cleanEmail.includes('admin') ? 'ADMIN' : 'USER',
-      avatar:
-        'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150&auto=format&fit=crop&q=80',
-      streak: 1,
-      isVerified: true,
-      isActive: true,
-      createdAt: new Date().toISOString(),
-      lastLoginAt: new Date().toISOString(),
-      settings: {
-        theme: 'system',
-        notificationsEnabled: true,
-        emailDigest: 'weekly',
-        soundEnabled: true,
-        dailyGoalReminderTime: '20:30',
+    const { error } = await requireSupabaseClient().auth.resetPasswordForEmail(
+      cleanEmail,
+      {
+        redirectTo: window.location.origin,
       },
-    };
-
-    const token = `tok_${newUser.id}_${Date.now()}`;
-    authStorage.setToken(token);
-    localStore.setUser(newUser);
-    return { user: newUser, token };
+    );
+    if (error) throw error;
   },
 
-  async loginWithGoogle(): Promise<{ user: User; token: string }> {
-    return this.login('alex@cit.edu.in');
+  async resetPassword(password: string): Promise<void> {
+    if (password.length < MIN_PASSWORD_LENGTH) {
+      throw new Error(`Choose a password with at least ${MIN_PASSWORD_LENGTH} characters.`);
+    }
+
+    const { error } = await requireSupabaseClient().auth.updateUser({ password });
+    if (error) throw error;
   },
 
   async logout(): Promise<{ success: boolean }> {
     try {
-      await safeFetchJson('/api/auth/logout', { method: 'POST' });
+      if (supabaseClient) {
+        const { error } = await supabaseClient.auth.signOut({ scope: 'local' });
+        if (error) throw error;
+      }
     } finally {
-      authStorage.clearToken();
       localStore.setUser(null);
     }
     return { success: true };
-  },
-
-  async forgotPassword(email: string): Promise<{ message: string }> {
-    const res = await safeFetchJson<{ message: string }>('/api/auth/forgot-password', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email }),
-    });
-    if (res.ok && res.data) return res.data;
-    return { message: 'If an account exists with this email, recovery instructions have been sent.' };
-  },
-
-  async resetPassword(token: string, newPassword: string): Promise<{ message: string }> {
-    const res = await safeFetchJson<{ message: string }>('/api/auth/reset-password', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ token, newPassword }),
-    });
-    if (res.ok && res.data) return res.data;
-    return { message: 'Password updated successfully.' };
   },
 
   async updateProfile(data: Partial<User>): Promise<{ user: User }> {
